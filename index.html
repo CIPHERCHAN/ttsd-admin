@@ -881,6 +881,15 @@ nav::before{
         <div id="tta-log-list" style="padding:10px 0"></div>
       </div>
     </div>
+
+    <!-- Usage & Quota -->
+    <div id="screen-usage" class="screen">
+      <div style="padding:12px">
+        <div id="usage-body">
+          <div style="color:var(--text2);text-align:center;padding:40px 12px">Loading…</div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <nav>
@@ -916,6 +925,12 @@ nav::before{
         <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
       </svg>
       TTA
+    </button>
+    <button class="nav-btn" onclick="switchTab('usage')" id="nav-usage">
+      <svg class="nav-icon" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+        <path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="4" width="3" height="14"/>
+      </svg>
+      Usage
     </button>
   </nav>
 </div>
@@ -1166,6 +1181,7 @@ const CONFIG = {
     RECEIPTS:     'receipts',
     TPS:          'TPS',
     REMOTE_LOG:   'remote_log',
+    USAGE:        'Usage',
   },
 };
 // ══════════════════════════════════════════════════════════════
@@ -1174,6 +1190,7 @@ let gToken   = localStorage.getItem('gToken') || '';
 let allUsers = [], allSessions = [], allConfig = [], allHashes = [];
 let allTtaAccounts = [], allTtaLog = [], allCreditUsage = [], allReceipts = [];
 let allTpsLog = [], allRemoteLog = [];
+let allUsage = [], usageTimer = null;
 let usersHeadersChecked = false;
 // Full header row of the users sheet (columns L–P were added by later script updates).
 const USERS_HEADER = ['Username','Email','PasswordHash','Salt','TXFRPCredits','Status','ExpiresAt','CreatedAt','FailedAttempts','LockoutUntil','Notes','LoginOtp','LoginOtpExpiresAt','TrustedMachineId','RemoteCommand','RemoteCommandAt'];
@@ -2081,14 +2098,135 @@ function switchTab(tab) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
   document.getElementById('screen-'+tab).classList.add('active');
   document.getElementById('nav-'+tab).classList.add('active');
-  const titles = { users:'Users', sessions:'Sessions', config:'Settings', hashes:'Known Hashes', tta:'TTA Pool' };
+  const titles = { users:'Users', sessions:'Sessions', config:'Settings', hashes:'Known Hashes', tta:'TTA Pool', usage:'Usage & Quota' };
   document.getElementById('page-title').textContent = titles[tab]||tab;
+  // Usage tab auto-refreshes for near-live numbers; stop polling when you leave it.
+  if (usageTimer) { clearInterval(usageTimer); usageTimer = null; }
+  if (tab === 'usage') usageTimer = setInterval(loadUsage, 30000);
   refreshCurrentTab();
 }
 
 function refreshCurrentTab() {
-  const loaders = { users:loadUsers, sessions:loadSessions, config:async()=>{ if (!allUsers.length) { try { await loadUsers(); } catch(_) {} } await loadConfig(); }, hashes:loadHashes, tta:loadTta };
+  const loaders = { users:loadUsers, sessions:loadSessions, config:async()=>{ if (!allUsers.length) { try { await loadUsers(); } catch(_) {} } await loadConfig(); }, hashes:loadHashes, tta:loadTta, usage:loadUsage };
   loaders[currentTab]?.();
+}
+
+// ── Usage & Quota ──────────────────────────────────────────────
+// Reads the "Usage" sheet (Date | JSON) that the backend mirrors from its
+// per-day counters. Only `firmware` spends the 20,000/day UrlFetchApp quota.
+const USAGE_FETCH_QUOTA = 20000;   // consumer Gmail; raise to ~100000 if on Workspace
+
+function usageShiftDate(str, days) {
+  const p = String(str).split('-').map(Number);
+  const dt = new Date(Date.UTC(p[0], (p[1]||1)-1, p[2]||1));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+function usageSum(field, nDays) {
+  if (!allUsage.length) return 0;
+  const from = usageShiftDate(allUsage[0].date, -(nDays - 1));
+  return allUsage.reduce((s, d) => d.date >= from ? s + (d.data[field] || 0) : s, 0);
+}
+
+async function loadUsage() {
+  let rows = [];
+  try { rows = await sheetsGet(`${CONFIG.SHEET.USAGE}!A2:B`); } catch (_) { rows = []; }
+  allUsage = rows.filter(r => r[0]).map(r => {
+    let d = {}; try { d = JSON.parse(r[1] || '{}'); } catch (_) {}
+    return { date: String(r[0]).trim(), data: d };
+  }).sort((a, b) => a.date < b.date ? 1 : -1);   // newest first
+  renderUsage();
+}
+
+function usageBar(pct, danger) {
+  const col = danger ? 'var(--red)' : 'linear-gradient(90deg,var(--primary),var(--teal))';
+  return `<div style="height:10px;background:rgba(255,255,255,0.08);border-radius:6px;overflow:hidden;margin-top:6px">
+            <div style="height:100%;width:${Math.min(100, pct).toFixed(1)}%;background:${col};border-radius:6px;transition:width .4s"></div>
+          </div>`;
+}
+
+function renderUsage() {
+  const el = document.getElementById('usage-body');
+  if (!allUsage.length) {
+    el.innerHTML = `<div style="color:var(--text2);text-align:center;padding:40px 12px">
+      No usage recorded yet.<br><span style="font-size:12px">It appears here within ~2 min of the first request after the backend update is deployed.</span></div>`;
+    return;
+  }
+  const latest = allUsage[0];
+  const t = latest.data || {};
+  const fw = t.firmware || 0;
+  const pct = fw / USAGE_FETCH_QUOTA * 100;
+  const left = USAGE_FETCH_QUOTA - fw;
+  const danger = pct >= 80;
+
+  // Per-action breakdown for the latest day (excluding meta/_total), biggest first.
+  const actions = Object.keys(t).filter(k => k !== '_total' && !k.startsWith('_'))
+    .map(k => ({ k, n: t[k] })).sort((a, b) => b.n - a.n);
+  const maxN = actions.reduce((m, a) => Math.max(m, a.n), 1);
+  const actionRows = actions.map(a => `
+    <div style="margin:10px 0">
+      <div style="display:flex;justify-content:space-between;font-size:12px">
+        <span style="color:var(--text2);${a.k==='firmware'?'color:var(--primary-lt);font-weight:600':''}">${a.k}</span>
+        <span style="font-weight:600">${a.n.toLocaleString()}</span>
+      </div>
+      ${usageBar(a.n / maxN * 100, false)}
+    </div>`).join('') || `<div style="color:var(--text2);font-size:12px">No actions yet today.</div>`;
+
+  // History rows (newest first), small table.
+  const hist = allUsage.slice(0, 35).map(d => `
+    <div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12px">
+      <span style="color:var(--text2);font-family:var(--font-mono)">${d.date}</span>
+      <span>fw <b style="color:var(--primary-lt)">${(d.data.firmware||0).toLocaleString()}</b>
+            <span style="color:var(--text2);margin-left:10px">all ${(d.data._total||0).toLocaleString()}</span></span>
+    </div>`).join('');
+
+  el.innerHTML = `
+    <div class="card" style="margin-bottom:12px">
+      <div class="stat-label">LATEST DAY · ${latest.date}</div>
+      <div style="display:flex;align-items:baseline;gap:8px;margin-top:4px">
+        <span style="font-size:30px;font-weight:700;color:${danger?'var(--red)':'var(--primary-lt)'}">${fw.toLocaleString()}</span>
+        <span style="color:var(--text2);font-size:13px">firmware calls (UrlFetchApp)</span>
+      </div>
+      ${usageBar(pct, danger)}
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text2);margin-top:5px">
+        <span>${left.toLocaleString()} of ${USAGE_FETCH_QUOTA.toLocaleString()} left today</span>
+        <span>${pct.toFixed(1)}%</span>
+      </div>
+      <div style="margin-top:12px;font-size:12px;color:var(--text2)">
+        All doPost calls today: <b style="color:var(--text)">${(t._total||0).toLocaleString()}</b>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:12px">
+      <div class="stat-label">BY ACTION · ${latest.date}</div>
+      ${actionRows}
+    </div>
+
+    <div class="card" style="margin-bottom:12px">
+      <div class="stat-label">ROLLING TOTALS</div>
+      <div style="display:flex;gap:10px;margin-top:8px">
+        <div style="flex:1;text-align:center;padding:10px;background:rgba(255,255,255,0.04);border-radius:8px">
+          <div style="font-size:9px;color:var(--text2);letter-spacing:.5px">LAST 7 DAYS</div>
+          <div style="font-size:20px;font-weight:700;color:var(--primary-lt)">${usageSum('firmware',7).toLocaleString()}</div>
+          <div style="font-size:10px;color:var(--text2)">fw · all ${usageSum('_total',7).toLocaleString()}</div>
+        </div>
+        <div style="flex:1;text-align:center;padding:10px;background:rgba(255,255,255,0.04);border-radius:8px">
+          <div style="font-size:9px;color:var(--text2);letter-spacing:.5px">LAST 30 DAYS</div>
+          <div style="font-size:20px;font-weight:700;color:var(--teal)">${usageSum('firmware',30).toLocaleString()}</div>
+          <div style="font-size:10px;color:var(--text2)">fw · all ${usageSum('_total',30).toLocaleString()}</div>
+        </div>
+      </div>
+      <div style="font-size:10px;color:var(--text2);margin-top:8px;text-align:center">Google enforces only the daily limit — these are for your own trend.</div>
+    </div>
+
+    <div class="card">
+      <div class="stat-label">PER-DAY HISTORY</div>
+      <div style="margin-top:6px">${hist}</div>
+    </div>
+
+    <div style="text-align:center;color:var(--text2);font-size:10px;margin:14px 0 4px">
+      Auto-refreshes every 30s · backend mirrors counts every ~2 min · day resets at the backend's timezone midnight
+    </div>`;
 }
 
 function switchSessionsSub(sub) {

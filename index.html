@@ -1191,6 +1191,11 @@ let allUsers = [], allSessions = [], allConfig = [], allHashes = [];
 let allTtaAccounts = [], allTtaLog = [], allCreditUsage = [], allReceipts = [];
 let allTpsLog = [], allRemoteLog = [];
 let allUsage = [], usageTimer = null, usageExpanded = new Set();
+// Per-day "clear" baseline for the Usage ▸ By action card. When set for today,
+// the card shows only activity SINCE the clear (current − baseline), so a fresh
+// probe/re-attempt pops back as 1+. Stored in localStorage so it survives reloads.
+// { date:'YYYY-MM-DD', at: <ms>, snapshot: <copy of that day's data at clear> }
+let usageBaseline = (() => { try { return JSON.parse(localStorage.getItem('ttsd_usage_baseline') || 'null'); } catch(_) { return null; } })();
 let usersHeadersChecked = false;
 // Full header row of the users sheet (columns L–P were added by later script updates).
 const USERS_HEADER = ['Username','Email','PasswordHash','Salt','TXFRPCredits','Status','ExpiresAt','CreatedAt','FailedAttempts','LockoutUntil','Notes','LoginOtp','LoginOtpExpiresAt','TrustedMachineId','RemoteCommand','RemoteCommandAt'];
@@ -2133,6 +2138,61 @@ function toggleUsageAction(a) {
   renderUsage();
 }
 
+// Recursively subtract baseline counts from current (numbers or nested count maps).
+// Drops anything <= 0 and empty branches, so the result holds only NEW activity.
+function usageSubtract(cur, base) {
+  if (typeof cur === 'number') { const v = cur - (typeof base === 'number' ? base : 0); return v > 0 ? v : 0; }
+  const out = {};
+  Object.keys(cur || {}).forEach(k => {
+    const v = usageSubtract(cur[k], base ? base[k] : undefined);
+    if (typeof v === 'number') { if (v > 0) out[k] = v; }
+    else if (v && Object.keys(v).length) out[k] = v;
+  });
+  return out;
+}
+// Is the stored baseline for the day we're currently showing?
+function usageBaselineActive() {
+  return !!(usageBaseline && allUsage.length && usageBaseline.date === allUsage[0].date);
+}
+// The "By action" data to render: delta since clear if a baseline is active, else raw.
+function usageActionData() {
+  const raw = (allUsage[0] && allUsage[0].data) || {};
+  return usageBaselineActive() ? usageSubtract(raw, usageBaseline.snapshot) : raw;
+}
+
+// Save today's full (absolute) detail to a downloaded file, so nothing is lost.
+function usageSaveDetails() {
+  if (!allUsage.length) { toast('Nothing to save yet', true); return; }
+  const d = allUsage[0];
+  const blob = new Blob([JSON.stringify({ date: d.date, savedAt: new Date().toISOString(), data: d.data }, null, 2)],
+                        { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `usage-${d.date}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast('✓ Details saved');
+}
+// Clear = save first (so there's always a copy), then set the baseline to the
+// current counts. The By-action card then shows only what comes in AFTER this.
+function usageClear() {
+  if (!allUsage.length) return;
+  if (!confirm('Save today\'s details and clear the By-action view?\n\nA JSON copy downloads first. After clearing, only NEW activity shows — so if they try again it reappears as a fresh count. "Show all" undoes it.')) return;
+  usageSaveDetails();
+  const d = allUsage[0];
+  usageBaseline = { date: d.date, at: Date.now(), snapshot: JSON.parse(JSON.stringify(d.data || {})) };
+  try { localStorage.setItem('ttsd_usage_baseline', JSON.stringify(usageBaseline)); } catch(_) {}
+  usageExpanded.clear();
+  renderUsage();
+  toast('✓ Cleared — showing new activity only');
+}
+function usageShowAll() {
+  usageBaseline = null;
+  try { localStorage.removeItem('ttsd_usage_baseline'); } catch(_) {}
+  renderUsage();
+  toast('Showing all of today');
+}
+
 async function loadUsage() {
   let rows = [];
   try { rows = await sheetsGet(`${CONFIG.SHEET.USAGE}!A2:B`); } catch (_) { rows = []; }
@@ -2164,35 +2224,48 @@ function renderUsage() {
   const left = USAGE_FETCH_QUOTA - fw;
   const danger = pct >= 80;
 
-  // Per-action breakdown for the latest day (excluding meta/_total), biggest first.
-  const actions = Object.keys(t).filter(k => k !== '_total' && !k.startsWith('_'))
-    .map(k => ({ k, n: t[k] })).sort((a, b) => b.n - a.n);
+  // Per-action breakdown: served vs rejected. Uses the clear-baseline delta when active.
+  const ad = usageActionData();
+  const rejMap = ad._rej || {}, byUser = ad._byUser || {}, rejByUser = ad._rejByUser || {}, rejCode = ad._rejCode || {};
+  const cleared = usageBaselineActive();
+  const actions = Object.keys(ad).filter(k => k !== '_total' && !k.startsWith('_'))
+    .map(k => ({ k, n: ad[k] })).sort((a, b) => b.n - a.n);
   const maxN = actions.reduce((m, a) => Math.max(m, a.n), 1);
-  const byUser = t._byUser || {};
-  const actionRows = actions.map(a => {
-    const open = usageExpanded.has(a.k);
-    const users = Object.keys(byUser[a.k] || {}).map(u => ({ u, n: byUser[a.k][u] })).sort((x, y) => y.n - x.n);
-    const detail = !open ? '' : `
-      <div style="margin:8px 0 2px;padding:9px 11px;background:rgba(255,255,255,0.04);border-radius:8px">
-        <div style="font-size:9px;color:var(--text2);letter-spacing:.5px;margin-bottom:6px">WHO · ${latest.date}</div>
-        ${users.length ? users.map(x => `
+  const userRow = (x, col) => `
           <div style="display:flex;justify-content:space-between;font-size:12px;padding:3px 0">
             <span style="color:var(--text)">${esc(x.u)}</span>
-            <span style="font-weight:600;color:var(--primary-lt)">${x.n.toLocaleString()}</span>
-          </div>`).join('') : `<div style="font-size:11px;color:var(--text2)">No per-user data (this action runs without a signed-in user).</div>`}
+            <span style="font-weight:600;color:${col}">${x.n.toLocaleString()}</span>
+          </div>`;
+  const actionRows = actions.map(a => {
+    const open = usageExpanded.has(a.k);
+    const rej = rejMap[a.k] || 0;
+    const served = Math.max(0, a.n - rej);
+    const servedUsers = Object.keys(byUser[a.k] || {}).map(u => ({ u, n: byUser[a.k][u] })).sort((x, y) => y.n - x.n);
+    const rejUsers = Object.keys(rejByUser[a.k] || {}).map(u => ({ u, n: rejByUser[a.k][u] })).sort((x, y) => y.n - x.n);
+    const codes = Object.keys(rejCode[a.k] || {}).map(c => `${esc(c)} ${rejCode[a.k][c]}`).join(' · ');
+    const detail = !open ? '' : `
+      <div style="margin:8px 0 2px;padding:9px 11px;background:rgba(255,255,255,0.04);border-radius:8px">
+        <div style="font-size:9px;color:var(--text2);letter-spacing:.5px;margin-bottom:6px">WHO · ${cleared ? 'since clear' : latest.date}</div>
+        <div style="font-size:10px;color:var(--green);margin:2px 0 4px">SERVED ${served.toLocaleString()}</div>
+        ${servedUsers.length ? servedUsers.map(x => userRow(x, 'var(--primary-lt)')).join('')
+          : `<div style="font-size:11px;color:var(--text2)">No per-user data (runs without a signed-in user, or none served).</div>`}
+        ${rej ? `<div style="font-size:10px;color:var(--red);margin:9px 0 4px">REJECTED ${rej.toLocaleString()}${codes ? ` · ${codes}` : ''}</div>
+          ${rejUsers.length ? rejUsers.map(x => userRow(x, 'var(--red)')).join('') : ''}` : ''}
       </div>`;
+    const rejChip = rej ? `<span style="font-size:10px;color:var(--red);margin-left:7px">✕${rej.toLocaleString()}</span>` : '';
     return `
       <div onclick="toggleUsageAction('${a.k}')" style="margin:10px 0;cursor:pointer;-webkit-tap-highlight-color:transparent">
         <div style="display:flex;justify-content:space-between;font-size:12px;align-items:center">
           <span style="color:var(--text2);${a.k==='firmware'?'color:var(--primary-lt);font-weight:600':''}">
             <span style="display:inline-block;width:11px;color:var(--text2);transition:transform .15s;transform:rotate(${open?'90':'0'}deg)">▸</span> ${esc(a.k)}
           </span>
-          <span style="font-weight:600">${a.n.toLocaleString()}</span>
+          <span style="font-weight:600">${served.toLocaleString()}${rejChip}</span>
         </div>
-        ${usageBar(a.n / maxN * 100, false)}
+        ${usageBar(a.n / maxN * 100, rej > 0 && served === 0)}
         ${detail}
       </div>`;
-  }).join('') || `<div style="color:var(--text2);font-size:12px">No actions yet today.</div>`;
+  }).join('') || `<div style="color:var(--text2);font-size:12px">${cleared ? 'No new activity since clear.' : 'No actions yet today.'}</div>`;
+  const usageBtn = 'font-size:11px;padding:5px 11px;border-radius:7px;border:1px solid var(--dim);background:rgba(255,255,255,0.05);color:var(--text);cursor:pointer';
 
   // History rows (newest first), small table.
   const hist = allUsage.slice(0, 35).map(d => `
@@ -2220,8 +2293,18 @@ function renderUsage() {
     </div>
 
     <div class="card" style="margin-bottom:12px;padding:14px 16px">
-      <div class="stat-label">BY ACTION · ${latest.date}</div>
-      <div style="font-size:10px;color:var(--text2);margin:2px 0 4px">Tap an action to see who made the calls</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div class="stat-label">BY ACTION · ${latest.date}</div>
+        <div style="display:flex;gap:6px">
+          <button onclick="event.stopPropagation();usageSaveDetails()" style="${usageBtn}">⬇ Save</button>
+          ${cleared
+            ? `<button onclick="event.stopPropagation();usageShowAll()" style="${usageBtn}">Show all</button>`
+            : `<button onclick="event.stopPropagation();usageClear()" style="${usageBtn}">Clear</button>`}
+        </div>
+      </div>
+      ${cleared
+        ? `<div style="font-size:10px;color:var(--amber);margin:6px 0 2px">Showing only activity since ${new Date(usageBaseline.at).toLocaleTimeString()} — a re-attempt reappears here. Tap “Show all” for the full day.</div>`
+        : `<div style="font-size:10px;color:var(--text2);margin:2px 0 4px">Big number = served; ✕ = rejected. Tap an action for who + why.</div>`}
       ${actionRows}
     </div>
 

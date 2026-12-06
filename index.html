@@ -1779,6 +1779,7 @@ const CFG_DEFAULTS = [
   ['OtpMaxAttempts','5'], ['ResetOtpMinutes','10'], ['ResetOtpResendSeconds','60'],
   ['TpsIdleReleaseMinutes','15'], ['RemoteCommandTtlMinutes','30'],
   ['MaintenanceMessage',''], ['MaintenanceAllowUsers',''],
+  ['BroadcastMessage',''], ['BroadcastId',''],
 ];
 const MAINT_DEFAULT_MSG = 'T3CHS Tool Box is under maintenance. Please try again later.';
 
@@ -1793,7 +1794,8 @@ function renderConfig() {
   const TPS    = ['TpsIdleReleaseMinutes','RemoteCommandTtlMinutes'];
   const TTA    = ['TtaSessionMinutes','TtaAdminEmail','TtaCooldownHours','TtaRequestCost'];
   const MAINT  = ['MaintenanceMessage','MaintenanceAllowUsers'];
-  const known  = [...LOGIN,...TPS,...TTA,...MAINT];
+  const BCAST  = ['BroadcastMessage','BroadcastId'];
+  const known  = [...LOGIN,...TPS,...TTA,...MAINT,...BCAST];
 
   const section = (label, keys, rowsOverride) => {
     const rows = rowsOverride || allConfig.filter(r => keys.includes(r.key));
@@ -1821,6 +1823,7 @@ function renderConfig() {
   setContent('config-list',
     banner + legacyBanner +
     renderMaintenanceCard() +
+    renderBroadcastCard() +
     section('Login & Security', LOGIN) +
     section('Privacy Screen (TPS)', TPS) +
     section('TTA Settings', TTA) +
@@ -1955,6 +1958,36 @@ async function setMaintenance(on) {
     await setConfigValue('MaintenanceMessage', msg);
     await setConfigValue('MaintenanceAllowUsers', allow);
     toast(on ? '✓ Maintenance ON' : '✓ Maintenance OFF');
+    await loadConfig();
+  } catch(e) { toast('✗ ' + e.message, true); }
+}
+function renderBroadcastCard() {
+  const msg = (cfgRow('BroadcastMessage')?.value || '').trim();
+  const id  = (cfgRow('BroadcastId')?.value || '').trim();
+  const on  = !!msg;
+  return `
+    <div class="section-label">Announcement / Broadcast</div>
+    <div class="card maint-card ${on?'on':''}">
+      <div class="maint-head"><span class="maint-dot ${on?'on':''}"></span><span>${on ? 'ON — shown to signed-in users' : 'OFF — no announcement'}</span></div>
+      <div class="field-label">MESSAGE SHOWN TO USERS (a pop-up, does NOT block the app)</div>
+      <textarea class="field-input field-textarea" id="bcast-msg" placeholder="e.g. New firmware released for X — please update.">${esc(msg)}</textarea>
+      <div class="action-row" style="padding:6px 14px 4px">
+        <button class="action-btn action-warning" onclick="setBroadcast(true)">${on ? 'Update / Re-send' : 'Send'}</button>
+        <button class="action-btn action-teal" onclick="setBroadcast(false)" ${on ? '' : 'disabled'}>Clear</button>
+      </div>
+      <div class="cfg-note">Each signed-in tool shows this once, then again whenever you press Send/Update (a new tag is stamped). Delivered within ~2 min (next heartbeat) or on next login.${id ? ` Current tag: <code>${esc(id)}</code>.` : ''}</div>
+    </div>`;
+}
+async function setBroadcast(on) {
+  const msg = on ? ((document.getElementById('bcast-msg')?.value || '').trim()) : '';
+  if (on && !msg) { toast('Type a message first', true); return; }
+  if (on && !confirm('Send this announcement to all signed-in technicians?')) return;
+  try {
+    await setConfigValue('BroadcastMessage', msg);
+    // New tag on every send so the message shows again even if the text is unchanged;
+    // blank the tag when clearing.
+    await setConfigValue('BroadcastId', on ? ('b' + Date.now().toString(36)) : '');
+    toast(on ? '✓ Announcement sent' : '✓ Announcement cleared');
     await loadConfig();
   } catch(e) { toast('✗ ' + e.message, true); }
 }

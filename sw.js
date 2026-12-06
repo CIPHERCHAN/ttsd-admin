@@ -1,4 +1,4 @@
-const CACHE = 'ttsd-admin-v12';
+const CACHE = 'ttsd-admin-v13';
 const ASSETS = ['./', './index.html', './manifest.json', './barcode.js'];
 
 self.addEventListener('install', e => {

@@ -1190,7 +1190,7 @@ let gToken   = localStorage.getItem('gToken') || '';
 let allUsers = [], allSessions = [], allConfig = [], allHashes = [];
 let allTtaAccounts = [], allTtaLog = [], allCreditUsage = [], allReceipts = [];
 let allTpsLog = [], allRemoteLog = [];
-let allUsage = [], usageTimer = null;
+let allUsage = [], usageTimer = null, usageExpanded = new Set();
 let usersHeadersChecked = false;
 // Full header row of the users sheet (columns L–P were added by later script updates).
 const USERS_HEADER = ['Username','Email','PasswordHash','Salt','TXFRPCredits','Status','ExpiresAt','CreatedAt','FailedAttempts','LockoutUntil','Notes','LoginOtp','LoginOtpExpiresAt','TrustedMachineId','RemoteCommand','RemoteCommandAt'];
@@ -2128,6 +2128,11 @@ function usageSum(field, nDays) {
   return allUsage.reduce((s, d) => d.date >= from ? s + (d.data[field] || 0) : s, 0);
 }
 
+function toggleUsageAction(a) {
+  if (usageExpanded.has(a)) usageExpanded.delete(a); else usageExpanded.add(a);
+  renderUsage();
+}
+
 async function loadUsage() {
   let rows = [];
   try { rows = await sheetsGet(`${CONFIG.SHEET.USAGE}!A2:B`); } catch (_) { rows = []; }
@@ -2163,14 +2168,31 @@ function renderUsage() {
   const actions = Object.keys(t).filter(k => k !== '_total' && !k.startsWith('_'))
     .map(k => ({ k, n: t[k] })).sort((a, b) => b.n - a.n);
   const maxN = actions.reduce((m, a) => Math.max(m, a.n), 1);
-  const actionRows = actions.map(a => `
-    <div style="margin:10px 0">
-      <div style="display:flex;justify-content:space-between;font-size:12px">
-        <span style="color:var(--text2);${a.k==='firmware'?'color:var(--primary-lt);font-weight:600':''}">${a.k}</span>
-        <span style="font-weight:600">${a.n.toLocaleString()}</span>
-      </div>
-      ${usageBar(a.n / maxN * 100, false)}
-    </div>`).join('') || `<div style="color:var(--text2);font-size:12px">No actions yet today.</div>`;
+  const byUser = t._byUser || {};
+  const actionRows = actions.map(a => {
+    const open = usageExpanded.has(a.k);
+    const users = Object.keys(byUser[a.k] || {}).map(u => ({ u, n: byUser[a.k][u] })).sort((x, y) => y.n - x.n);
+    const detail = !open ? '' : `
+      <div style="margin:8px 0 2px;padding:9px 11px;background:rgba(255,255,255,0.04);border-radius:8px">
+        <div style="font-size:9px;color:var(--text2);letter-spacing:.5px;margin-bottom:6px">WHO · ${latest.date}</div>
+        ${users.length ? users.map(x => `
+          <div style="display:flex;justify-content:space-between;font-size:12px;padding:3px 0">
+            <span style="color:var(--text)">${esc(x.u)}</span>
+            <span style="font-weight:600;color:var(--primary-lt)">${x.n.toLocaleString()}</span>
+          </div>`).join('') : `<div style="font-size:11px;color:var(--text2)">No per-user data (this action runs without a signed-in user).</div>`}
+      </div>`;
+    return `
+      <div onclick="toggleUsageAction('${a.k}')" style="margin:10px 0;cursor:pointer;-webkit-tap-highlight-color:transparent">
+        <div style="display:flex;justify-content:space-between;font-size:12px;align-items:center">
+          <span style="color:var(--text2);${a.k==='firmware'?'color:var(--primary-lt);font-weight:600':''}">
+            <span style="display:inline-block;width:11px;color:var(--text2);transition:transform .15s;transform:rotate(${open?'90':'0'}deg)">▸</span> ${esc(a.k)}
+          </span>
+          <span style="font-weight:600">${a.n.toLocaleString()}</span>
+        </div>
+        ${usageBar(a.n / maxN * 100, false)}
+        ${detail}
+      </div>`;
+  }).join('') || `<div style="color:var(--text2);font-size:12px">No actions yet today.</div>`;
 
   // History rows (newest first), small table.
   const hist = allUsage.slice(0, 35).map(d => `
@@ -2181,7 +2203,7 @@ function renderUsage() {
     </div>`).join('');
 
   el.innerHTML = `
-    <div class="card" style="margin-bottom:12px">
+    <div class="card" style="margin-bottom:12px;padding:14px 16px">
       <div class="stat-label">LATEST DAY · ${latest.date}</div>
       <div style="display:flex;align-items:baseline;gap:8px;margin-top:4px">
         <span style="font-size:30px;font-weight:700;color:${danger?'var(--red)':'var(--primary-lt)'}">${fw.toLocaleString()}</span>
@@ -2197,12 +2219,13 @@ function renderUsage() {
       </div>
     </div>
 
-    <div class="card" style="margin-bottom:12px">
+    <div class="card" style="margin-bottom:12px;padding:14px 16px">
       <div class="stat-label">BY ACTION · ${latest.date}</div>
+      <div style="font-size:10px;color:var(--text2);margin:2px 0 4px">Tap an action to see who made the calls</div>
       ${actionRows}
     </div>
 
-    <div class="card" style="margin-bottom:12px">
+    <div class="card" style="margin-bottom:12px;padding:14px 16px">
       <div class="stat-label">ROLLING TOTALS</div>
       <div style="display:flex;gap:10px;margin-top:8px">
         <div style="flex:1;text-align:center;padding:10px;background:rgba(255,255,255,0.04);border-radius:8px">
@@ -2219,7 +2242,7 @@ function renderUsage() {
       <div style="font-size:10px;color:var(--text2);margin-top:8px;text-align:center">Google enforces only the daily limit — these are for your own trend.</div>
     </div>
 
-    <div class="card">
+    <div class="card" style="padding:14px 16px">
       <div class="stat-label">PER-DAY HISTORY</div>
       <div style="margin-top:6px">${hist}</div>
     </div>

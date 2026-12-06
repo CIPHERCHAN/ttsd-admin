@@ -2260,6 +2260,12 @@ function renderUsage() {
   // Per-action breakdown: served vs rejected. Uses the clear-baseline delta when active.
   const ad = usageActionData();
   const rejMap = ad._rej || {}, byUser = ad._byUser || {}, rejByUser = ad._rejByUser || {}, rejCode = ad._rejCode || {};
+  // "Served" = real successes. Prefer the explicit _ok counter (recorded only on
+  // ok:true) when the day has it; fall back to attempts−rejected for older days
+  // saved before that counter existed. The explicit count kills the phantom green
+  // "ok" that subtraction showed when a lock-free reject-increment was lost during
+  // a burst (e.g. the signup flood) — a blocked request never touches _ok.
+  const okMap = ad._ok || null, okByUser = ad._okByUser || {};
   const cleared = usageBaselineActive();
   const actions = Object.keys(ad).filter(k => k !== '_total' && !k.startsWith('_'))
     .map(k => ({ k, n: ad[k] })).sort((a, b) => b.n - a.n);
@@ -2278,8 +2284,9 @@ function renderUsage() {
   const actionRows = actions.map(a => {
     const open = usageExpanded.has(a.k);
     const rej = rejMap[a.k] || 0;
-    const served = Math.max(0, a.n - rej);
-    const servedU = byUser[a.k] || {}, deniedU = rejByUser[a.k] || {};
+    const served = okMap ? (okMap[a.k] || 0) : Math.max(0, a.n - rej);
+    const servedU = okMap ? (okByUser[a.k] || {}) : (byUser[a.k] || {});
+    const deniedU = rejByUser[a.k] || {};
     const names = Array.from(new Set(Object.keys(servedU).concat(Object.keys(deniedU))));
     const users = names.map(u => ({ u, ok: servedU[u] || 0, no: deniedU[u] || 0 }))
                        .sort((x, y) => (y.ok + y.no) - (x.ok + x.no));

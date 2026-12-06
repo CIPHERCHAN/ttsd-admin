@@ -2231,26 +2231,34 @@ function renderUsage() {
   const actions = Object.keys(ad).filter(k => k !== '_total' && !k.startsWith('_'))
     .map(k => ({ k, n: ad[k] })).sort((a, b) => b.n - a.n);
   const maxN = actions.reduce((m, a) => Math.max(m, a.n), 1);
-  const userRow = (x, col) => `
-          <div style="display:flex;justify-content:space-between;font-size:12px;padding:3px 0">
-            <span style="color:var(--text)">${esc(x.u)}</span>
-            <span style="font-weight:600;color:${col}">${x.n.toLocaleString()}</span>
+  // One row per user: name · requested · ✓success · ✕denied. Merges the served
+  // (_byUser) and denied (_rejByUser) tallies so you read it per person.
+  const userRow = (x) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:4px 0;gap:8px">
+            <span style="color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.u)}</span>
+            <span style="flex-shrink:0;font-family:var(--font-mono);font-size:11px">
+              <span style="color:var(--text2)">${(x.ok + x.no).toLocaleString()}</span>
+              <span style="color:var(--green);margin-left:8px">✓${x.ok.toLocaleString()}</span>
+              <span style="color:${x.no ? 'var(--red)' : 'var(--text2)'};margin-left:8px">✕${x.no.toLocaleString()}</span>
+            </span>
           </div>`;
   const actionRows = actions.map(a => {
     const open = usageExpanded.has(a.k);
     const rej = rejMap[a.k] || 0;
     const served = Math.max(0, a.n - rej);
-    const servedUsers = Object.keys(byUser[a.k] || {}).map(u => ({ u, n: byUser[a.k][u] })).sort((x, y) => y.n - x.n);
-    const rejUsers = Object.keys(rejByUser[a.k] || {}).map(u => ({ u, n: rejByUser[a.k][u] })).sort((x, y) => y.n - x.n);
+    const servedU = byUser[a.k] || {}, deniedU = rejByUser[a.k] || {};
+    const names = Array.from(new Set(Object.keys(servedU).concat(Object.keys(deniedU))));
+    const users = names.map(u => ({ u, ok: servedU[u] || 0, no: deniedU[u] || 0 }))
+                       .sort((x, y) => (y.ok + y.no) - (x.ok + x.no));
     const codes = Object.keys(rejCode[a.k] || {}).map(c => `${esc(c)} ${rejCode[a.k][c]}`).join(' · ');
     const detail = !open ? '' : `
       <div style="margin:8px 0 2px;padding:9px 11px;background:rgba(255,255,255,0.04);border-radius:8px">
-        <div style="font-size:9px;color:var(--text2);letter-spacing:.5px;margin-bottom:6px">WHO · ${cleared ? 'since clear' : latest.date}</div>
-        <div style="font-size:10px;color:var(--green);margin:2px 0 4px">SERVED ${served.toLocaleString()}</div>
-        ${servedUsers.length ? servedUsers.map(x => userRow(x, 'var(--primary-lt)')).join('')
-          : `<div style="font-size:11px;color:var(--text2)">No per-user data (runs without a signed-in user, or none served).</div>`}
-        ${rej ? `<div style="font-size:10px;color:var(--red);margin:9px 0 4px">REJECTED ${rej.toLocaleString()}${codes ? ` · ${codes}` : ''}</div>
-          ${rejUsers.length ? rejUsers.map(x => userRow(x, 'var(--red)')).join('') : ''}` : ''}
+        <div style="display:flex;justify-content:space-between;font-size:9px;color:var(--text2);letter-spacing:.5px;margin-bottom:6px">
+          <span>WHO · ${cleared ? 'since clear' : latest.date}</span><span>req · ✓ok · ✕denied</span>
+        </div>
+        ${users.length ? users.map(userRow).join('')
+          : `<div style="font-size:11px;color:var(--text2)">No per-user data (runs without a signed-in user).</div>`}
+        ${rej && codes ? `<div style="font-size:10px;color:var(--red);margin-top:8px">WHY DENIED · ${codes}</div>` : ''}
       </div>`;
     const rejChip = rej ? `<span style="font-size:10px;color:var(--red);margin-left:7px">✕${rej.toLocaleString()}</span>` : '';
     return `

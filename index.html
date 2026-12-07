@@ -1782,6 +1782,8 @@ const CFG_DEFAULTS = [
   ['BroadcastMessage',''], ['BroadcastId',''],
   ['RateLimitSignupPerMachineDay','5'], ['RateLimitSignupGlobalDay','30'],
   ['RateLimitAuthPerMachineCount','20'], ['RateLimitAuthWindowMinutes','10'],
+  ['HoneytokenUsernames','admin,administrator,root,superadmin,sysadmin,backup'],
+  ['HoneytokenReferralCode',''], ['HoneypotAlertEmail',''], ['HoneypotAutoBlock','true'],
 ];
 const MAINT_DEFAULT_MSG = 'T3CHS Tool Box is under maintenance. Please try again later.';
 
@@ -1798,7 +1800,8 @@ function renderConfig() {
   const MAINT  = ['MaintenanceMessage','MaintenanceAllowUsers'];
   const BCAST  = ['BroadcastMessage','BroadcastId'];
   const RLIM   = ['RateLimitSignupPerMachineDay','RateLimitSignupGlobalDay','RateLimitAuthPerMachineCount','RateLimitAuthWindowMinutes'];
-  const known  = [...LOGIN,...TPS,...TTA,...MAINT,...BCAST,...RLIM];
+  const HONEY  = ['HoneytokenUsernames','HoneytokenReferralCode','HoneypotAlertEmail','HoneypotAutoBlock'];
+  const known  = [...LOGIN,...TPS,...TTA,...MAINT,...BCAST,...RLIM,...HONEY];
 
   const section = (label, keys, rowsOverride) => {
     const rows = rowsOverride || allConfig.filter(r => keys.includes(r.key));
@@ -1831,6 +1834,7 @@ function renderConfig() {
     section('Privacy Screen (TPS)', TPS) +
     section('TTA Settings', TTA) +
     section('Rate Limits (anti-flood)', RLIM) +
+    section('Honeypot (decoy traps)', HONEY) +
     section('Other', null, allConfig.filter(r => !known.includes(r.key) && !TXFRP_ONLY_KEYS.includes(r.key))) +
     '<div style="height:24px"></div>'
   );

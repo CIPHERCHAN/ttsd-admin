@@ -2324,12 +2324,30 @@ function renderUsage() {
     const users = names.map(u => ({ u, ok: servedU[u] || 0, no: deniedU[u] || 0 }))
                        .sort((x, y) => (y.ok + y.no) - (x.ok + x.no));
     const codes = Object.keys(rejCode[a.k] || {}).map(c => `${esc(c)} ${rejCode[a.k][c]}`).join(' · ');
+    // Anonymous reconciliation: pre-login calls (e.g. godzilla_check before a
+    // session exists) carry no username, so they land in the action totals
+    // (served/rej) but never in _okByUser/_rejByUser. Without this row the WHO
+    // card looks short of the headline count (e.g. "5" served but only "Mark 2"
+    // named). Surface the gap as one (anonymous) row so the numbers always add up.
+    const namedOk = Object.keys(servedU).reduce((s, u) => s + (servedU[u] || 0), 0);
+    const namedNo = Object.keys(deniedU).reduce((s, u) => s + (deniedU[u] || 0), 0);
+    const anonOk = Math.max(0, served - namedOk);
+    const anonNo = Math.max(0, rej - namedNo);
+    const anonRow = (anonOk || anonNo) ? `
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:4px 0;gap:8px;opacity:.85">
+            <span style="color:var(--text2);font-style:italic;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">(anonymous · no login)</span>
+            <span style="flex-shrink:0;font-family:var(--font-mono);font-size:11px">
+              <span style="color:var(--text2)">${(anonOk + anonNo).toLocaleString()}</span>
+              <span style="color:var(--green);margin-left:8px">✓${anonOk.toLocaleString()}</span>
+              <span style="color:${anonNo ? 'var(--red)' : 'var(--text2)'};margin-left:8px">✕${anonNo.toLocaleString()}</span>
+            </span>
+          </div>` : '';
     const detail = !open ? '' : `
       <div style="margin:8px 0 2px;padding:9px 11px;background:rgba(255,255,255,0.04);border-radius:8px">
         <div style="display:flex;justify-content:space-between;font-size:9px;color:var(--text2);letter-spacing:.5px;margin-bottom:6px">
           <span>WHO · ${cleared ? 'since clear' : latest.date}</span><span>req · ✓ok · ✕denied</span>
         </div>
-        ${users.length ? users.map(userRow).join('')
+        ${(users.length || anonOk || anonNo) ? (users.map(userRow).join('') + anonRow)
           : `<div style="font-size:11px;color:var(--text2)">No per-user data (runs without a signed-in user).</div>`}
         ${rej && codes ? `<div style="font-size:10px;color:var(--red);margin-top:8px">WHY DENIED · ${codes}</div>` : ''}
       </div>`;

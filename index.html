@@ -743,6 +743,15 @@ nav::before{
   </div>
 </div>
 
+<!-- ── Lock screen (native biometric unlock) ──────────────────── -->
+<div id="lock-screen" style="display:none;position:fixed;inset:0;z-index:99999;background:#06060B;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:28px">
+  <img src="icon-512.png" alt="" style="width:96px;height:auto;filter:drop-shadow(0 4px 18px rgba(255,0,200,.25))">
+  <div style="font-family:var(--font-mono,monospace);letter-spacing:3px;color:#fff;font-size:13px;opacity:.8">T3CHS ADMIN</div>
+  <div id="lock-status" style="color:#ff6bde;font-size:12px;min-height:16px"></div>
+  <button id="unlock-btn" onclick="tryBiometricUnlock()" style="background:#FF00C8;color:#fff;border:0;border-radius:10px;padding:12px 24px;font-size:14px;font-weight:600;cursor:pointer">Unlock</button>
+  <button onclick="lockUseAccount()" style="background:none;border:0;color:#888;font-size:12px;cursor:pointer;text-decoration:underline">Use a different account</button>
+</div>
+
 <!-- ── App shell ───────────────────────────────────────────────── -->
 <div id="app" style="display:none">
   <header>
@@ -1287,22 +1296,66 @@ function showLoginErr(msg) { const el = document.getElementById('login-err'); el
 // picker; refresh() silently renews the access token. The token is the same kind
 // of Bearer the web flow produced, so sheetsGet/Put/Append need no changes.
 let nativeRefreshTimer = null;
+function bioPlugin() { return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.BiometricAuth) || null; }
+
 async function initNativeAuth(btn) {
   const GA = gAuthPlugin();
   if (!GA) { showLoginErr('Google Sign-In (native) not available in this build.'); return; }
   try { await GA.initialize({ clientId: CONFIG.WEB_CLIENT_ID, scopes: ['https://www.googleapis.com/auth/spreadsheets'], grantOfflineAccess: false }); } catch (_) {}
   if (btn) btn.classList.add('ready');
+
+  // Returning user with a saved Google session → require biometric / device unlock,
+  // then silently refresh the token (one Google login ever, then fingerprint or PIN).
+  if (localStorage.getItem('gHadSession') === '1' && await bioAvailable()) {
+    showLock();
+    tryBiometricUnlock();
+    return;
+  }
+  nativeResume();
+}
+
+function nativeResume() {
   const storedExp = parseInt(localStorage.getItem('gTokenExp') || '0');
   if (gToken && storedExp > Date.now()) { showApp(); loadAll(); scheduleNativeRefresh(storedExp - Date.now() - 120000); }
-  else if (gToken) { nativeAuth(false); }   // had a token, expired → try a silent refresh
+  else if (gToken) { nativeAuth(false); }
+  // else: first run with no token → user taps "Sign in with Google"
 }
+
+async function bioAvailable() {
+  const B = bioPlugin();
+  if (!B) return false;
+  try { const r = await B.checkBiometry(); return !!(r && r.isAvailable); } catch (_) { return false; }
+}
+
+async function tryBiometricUnlock() {
+  const B = bioPlugin();
+  if (!B) { hideLock(); nativeResume(); return; }
+  setLockStatus('');
+  try {
+    await B.authenticate({
+      reason: 'Unlock T3CHS Admin',
+      cancelTitle: 'Cancel',
+      allowDeviceCredential: true,          // fingerprint OR device PIN / pattern / password
+      androidTitle: 'T3CHS Admin',
+      androidSubtitle: 'Verify to continue',
+      androidConfirmationRequired: false
+    });
+    hideLock();
+    const ok = await nativeAuth(false);     // silent token refresh after unlock
+    if (!ok) showLoginScreen();             // session gone → fall back to Google sign-in
+  } catch (e) {
+    setLockStatus('Unlock failed — tap Unlock to try again.');
+  }
+}
+
 function scheduleNativeRefresh(ms) {
   if (nativeRefreshTimer) clearTimeout(nativeRefreshTimer);
   nativeRefreshTimer = setTimeout(() => nativeAuth(false), Math.max(60000, ms || 48*60*1000));
 }
+
 async function nativeAuth(interactive) {
   const GA = gAuthPlugin();
-  if (!GA) { showLoginErr('Google Sign-In (native) not available.'); return; }
+  if (!GA) { showLoginErr('Google Sign-In (native) not available.'); return false; }
   try {
     const res = interactive ? await GA.signIn() : await GA.refresh();
     const tok = (res && (res.accessToken || (res.authentication && res.authentication.accessToken))) || '';
@@ -1310,11 +1363,14 @@ async function nativeAuth(interactive) {
     gToken = tok;
     localStorage.setItem('gToken', gToken);
     localStorage.setItem('gTokenExp', String(Date.now() + 50*60*1000));
+    localStorage.setItem('gHadSession', '1');
     scheduleNativeRefresh(48*60*1000);
     const app = document.getElementById('app');
     if (!app.style.display || app.style.display === 'none') { showApp(); await loadAll(); }
+    return true;
   } catch (e) {
     if (interactive) showLoginErr('Sign-in failed: ' + (e && e.message ? e.message : e));
+    return false;
   }
 }
 
@@ -1323,11 +1379,27 @@ function signIn() {
   if (!tokenClient) { showLoginErr('Google Sign-In not ready yet.'); return; }
   tokenClient.requestAccessToken();
 }
+
+// ── Lock screen (native biometric gate) ────────────────────────
+function showLock() {
+  const l = document.getElementById('lock-screen'); if (l) l.style.display = 'flex';
+  document.getElementById('login-screen').style.display = 'none';
+  document.getElementById('app').style.display = 'none';
+}
+function hideLock() { const l = document.getElementById('lock-screen'); if (l) l.style.display = 'none'; }
+function setLockStatus(t) { const s = document.getElementById('lock-status'); if (s) s.textContent = t; }
+function showLoginScreen() {
+  hideLock();
+  document.getElementById('login-screen').style.display = 'flex';
+  document.getElementById('app').style.display = 'none';
+}
+function lockUseAccount() { localStorage.removeItem('gHadSession'); showLoginScreen(); }
+
 function signOut() {
   if (IS_NATIVE) { const GA = gAuthPlugin(); if (GA) { try { GA.signOut(); } catch (_) {} } }
   else { try { google.accounts.oauth2.revoke(gToken, () => {}); } catch (_) {} }
   if (nativeRefreshTimer) { clearTimeout(nativeRefreshTimer); nativeRefreshTimer = null; }
-  gToken = ''; localStorage.removeItem('gToken'); localStorage.removeItem('gTokenExp');
+  gToken = ''; localStorage.removeItem('gToken'); localStorage.removeItem('gTokenExp'); localStorage.removeItem('gHadSession');
   document.getElementById('login-screen').style.display = 'flex';
   document.getElementById('app').style.display = 'none';
 }

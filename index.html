@@ -1223,9 +1223,16 @@ let currentTab = 'users', currentTtaSub = 'pool', currentSessionsSub = 'active',
 let allGodzilla = [];
 let tokenClient = null;
 
+// Native (Capacitor APK) detection. In a browser this is false and the original
+// Google Identity Services web flow runs unchanged; inside the APK the native
+// Google Sign-In plugin is used instead (Google blocks the web OAuth popup in a
+// WebView, but a native sign-in returns a real access token we use the same way).
+const IS_NATIVE = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+function gAuthPlugin() { return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.GoogleAuth) || null; }
+
 // ── Google Sign-In ─────────────────────────────────────────────
 window.addEventListener('load', () => {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+  if (!IS_NATIVE && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 
   if (CONFIG.WEB_CLIENT_ID.includes('YOUR_')) {
     showLoginErr('⚠ WEB_CLIENT_ID not configured — open index.html and fill in CONFIG.');
@@ -1233,6 +1240,9 @@ window.addEventListener('load', () => {
   }
 
   const btn = document.getElementById('signin-btn');
+
+  // APK path: use the native plugin, skip the web GIS flow entirely.
+  if (IS_NATIVE) { initNativeAuth(btn); return; }
 
   const initGSI = () => {
     if (!window.google?.accounts?.oauth2) return false;
@@ -1271,9 +1281,52 @@ window.addEventListener('load', () => {
 });
 
 function showLoginErr(msg) { const el = document.getElementById('login-err'); el.textContent = msg; el.style.display = 'block'; }
-function signIn() { if (!tokenClient) { showLoginErr('Google Sign-In not ready yet.'); return; } tokenClient.requestAccessToken(); }
+
+// ── Native (APK) Google Sign-In ────────────────────────────────
+// Uses @codetrix-studio/capacitor-google-auth. signIn() opens the native account
+// picker; refresh() silently renews the access token. The token is the same kind
+// of Bearer the web flow produced, so sheetsGet/Put/Append need no changes.
+let nativeRefreshTimer = null;
+async function initNativeAuth(btn) {
+  const GA = gAuthPlugin();
+  if (!GA) { showLoginErr('Google Sign-In (native) not available in this build.'); return; }
+  try { await GA.initialize({ clientId: CONFIG.WEB_CLIENT_ID, scopes: ['https://www.googleapis.com/auth/spreadsheets'], grantOfflineAccess: false }); } catch (_) {}
+  if (btn) btn.classList.add('ready');
+  const storedExp = parseInt(localStorage.getItem('gTokenExp') || '0');
+  if (gToken && storedExp > Date.now()) { showApp(); loadAll(); scheduleNativeRefresh(storedExp - Date.now() - 120000); }
+  else if (gToken) { nativeAuth(false); }   // had a token, expired → try a silent refresh
+}
+function scheduleNativeRefresh(ms) {
+  if (nativeRefreshTimer) clearTimeout(nativeRefreshTimer);
+  nativeRefreshTimer = setTimeout(() => nativeAuth(false), Math.max(60000, ms || 48*60*1000));
+}
+async function nativeAuth(interactive) {
+  const GA = gAuthPlugin();
+  if (!GA) { showLoginErr('Google Sign-In (native) not available.'); return; }
+  try {
+    const res = interactive ? await GA.signIn() : await GA.refresh();
+    const tok = (res && (res.accessToken || (res.authentication && res.authentication.accessToken))) || '';
+    if (!tok) throw new Error('No access token returned by Google.');
+    gToken = tok;
+    localStorage.setItem('gToken', gToken);
+    localStorage.setItem('gTokenExp', String(Date.now() + 50*60*1000));
+    scheduleNativeRefresh(48*60*1000);
+    const app = document.getElementById('app');
+    if (!app.style.display || app.style.display === 'none') { showApp(); await loadAll(); }
+  } catch (e) {
+    if (interactive) showLoginErr('Sign-in failed: ' + (e && e.message ? e.message : e));
+  }
+}
+
+function signIn() {
+  if (IS_NATIVE) { nativeAuth(true); return; }
+  if (!tokenClient) { showLoginErr('Google Sign-In not ready yet.'); return; }
+  tokenClient.requestAccessToken();
+}
 function signOut() {
-  google.accounts.oauth2.revoke(gToken, () => {});
+  if (IS_NATIVE) { const GA = gAuthPlugin(); if (GA) { try { GA.signOut(); } catch (_) {} } }
+  else { try { google.accounts.oauth2.revoke(gToken, () => {}); } catch (_) {} }
+  if (nativeRefreshTimer) { clearTimeout(nativeRefreshTimer); nativeRefreshTimer = null; }
   gToken = ''; localStorage.removeItem('gToken'); localStorage.removeItem('gTokenExp');
   document.getElementById('login-screen').style.display = 'flex';
   document.getElementById('app').style.display = 'none';
